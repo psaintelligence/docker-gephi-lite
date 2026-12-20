@@ -1,39 +1,64 @@
+# syntax=docker/dockerfile:1
 
-# https://hub.docker.com/r/alpine/git/
-FROM docker.io/alpine/git:latest AS clone
+# https://hub.docker.com/r/alpine/git/tags
+FROM docker.io/alpine/git:2.56.1@sha256:af4922c521d27bb75cb34e3c88c763134fec1d454a8e1f857a17558f5ea52fb1 AS clone
 
 # https://github.com/gephi/gephi-lite/tags
-#  @gephi/gephi-lite@1.0.2 = 2025-12-01
-#  @gephi/gephi-lite@1.1.2 = 2026-11-18
-ARG COMMIT_TAG=" @gephi/gephi-lite@1.1.2"
+# @gephi/gephi-lite@1.0.2 = 2025-12-01
+# @gephi/gephi-lite@1.1.2 = 2026-11-18
+ARG COMMIT_TAG="@gephi/gephi-lite@1.1.2"
 ARG SOURCE_REPO="https://github.com/gephi/gephi-lite.git"
 
 WORKDIR /clone
 
-RUN set -x && \
-    export SOURCE_COMMIT_ID="$(echo ${COMMIT_TAG} | cut -d'+' -f2)" && \
-    export SOURCE_TAG_BRANCH="$(echo ${COMMIT_TAG} | cut -d'+' -f1)" && \
-    git clone --config advice.detachedHead=false --depth 1 --branch "${SOURCE_TAG_BRANCH}" "${SOURCE_REPO}" "/clone" && \
-    git reset --hard "${SOURCE_COMMIT_ID}" && \
-    git log
+RUN set -eux && \
+    SOURCE_COMMIT_ID="${COMMIT_TAG#*+}" && \
+    SOURCE_TAG_BRANCH="${COMMIT_TAG%%+*}" && \
+    git clone --config advice.detachedHead=false --depth 1 --branch "${SOURCE_TAG_BRANCH}" "${SOURCE_REPO}" /clone && \
+    if [ "${SOURCE_COMMIT_ID}" != "${COMMIT_TAG}" ] && [ -n "${SOURCE_COMMIT_ID}" ]; then \
+        git reset --hard "${SOURCE_COMMIT_ID}"; \
+    fi && \
+    git log -n 1
 
-# ===
 # https://hub.docker.com/_/node/tags
-FROM docker.io/node:lts AS build
+FROM docker.io/library/node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 
 WORKDIR /gephi-lite
 COPY --from=clone /clone/ /gephi-lite/
-RUN npm install
-RUN BASE_URL="./" npm run build
+RUN npm install && \
+    BASE_URL="./" npm run build
 
-# ===
-# https://hub.docker.com/_/node/tags
-FROM nginx:latest AS production
+# https://hub.docker.com/r/nginx/nginx-unprivileged/tags
+# nginx-unprivileged runs the master process as non-root (uid 101) and listens on 8080.
+FROM docker.io/nginx/nginx-unprivileged:1.31-alpine@sha256:49e1d0154e09907c0042c8ac6c48b760c3f1a36d0859bbe29be7738134d794b8 AS production
 
-COPY --from=build /gephi-lite/packages/gephi-lite/build/ /var/www/html/
+USER root
+
+WORKDIR /usr/share/nginx/html
+RUN apk upgrade --no-cache && \
+    rm -rf /usr/share/nginx/html/*
+
+COPY --from=build /gephi-lite/packages/gephi-lite/build/ ./
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-# OCI Labels
-LABEL org.opencontainers.image.title="Docker Gephi Lite"
-LABEL org.opencontainers.image.authors="Nicholas de Jong <ndejong@psaintelligence.ai>"
-LABEL org.opencontainers.image.source="https://github.com/psaintelligence/docker-gephi-lite"
+USER 101
+EXPOSE 8080
+
+# Build metadata for OCI labels (placed late to preserve layer cache)
+ARG COMMIT_REF="unknown"
+ARG COMMIT_HASH="unknown"
+ARG BUILD_DATE="unknown"
+
+LABEL org.opencontainers.image.title="Docker Gephi Lite" \
+      org.opencontainers.image.description="Unprivileged nginx container serving Gephi Lite graph visualization at /" \
+      org.opencontainers.image.authors="Nicholas de Jong <ndejong@psaintelligence.ai>" \
+      org.opencontainers.image.vendor="PSA Intelligence" \
+      org.opencontainers.image.source="https://github.com/psaintelligence/docker-gephi-lite" \
+      org.opencontainers.image.url="https://github.com/psaintelligence/docker-gephi-lite" \
+      org.opencontainers.image.documentation="https://github.com/psaintelligence/docker-gephi-lite#readme" \
+      org.opencontainers.image.licenses="GPL-3.0" \
+      org.opencontainers.image.version="${COMMIT_REF}" \
+      org.opencontainers.image.revision="${COMMIT_HASH}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
+CMD ["nginx", "-g", "daemon off;"]
