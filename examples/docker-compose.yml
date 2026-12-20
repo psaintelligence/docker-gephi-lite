@@ -1,0 +1,8 @@
+services:
+  gephi-lite:
+    image: ghcr.io/psaintelligence/gephi-lite:latest  # or psaintelligence/gephi-lite:latest
+    environment:
+      BASE_PATH: "/"  # or "/gephi-lite", "/tools/graph", etc.
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
