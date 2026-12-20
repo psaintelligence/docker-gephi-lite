@@ -14,9 +14,11 @@ WORKDIR /clone
 RUN set -eux && \
     SOURCE_COMMIT_ID="${COMMIT_TAG#*+}" && \
     SOURCE_TAG_BRANCH="${COMMIT_TAG%%+*}" && \
-    git clone --config advice.detachedHead=false --depth 1 --branch "${SOURCE_TAG_BRANCH}" "${SOURCE_REPO}" /clone && \
     if [ "${SOURCE_COMMIT_ID}" != "${COMMIT_TAG}" ] && [ -n "${SOURCE_COMMIT_ID}" ]; then \
+        git clone --config advice.detachedHead=false --branch "${SOURCE_TAG_BRANCH}" "${SOURCE_REPO}" /clone && \
         git reset --hard "${SOURCE_COMMIT_ID}"; \
+    else \
+        git clone --config advice.detachedHead=false --depth 1 --branch "${SOURCE_TAG_BRANCH}" "${SOURCE_REPO}" /clone; \
     fi && \
     git log -n 1
 
@@ -64,5 +66,8 @@ LABEL org.opencontainers.image.title="Docker Gephi Lite" \
       org.opencontainers.image.version="${COMMIT_REF}" \
       org.opencontainers.image.revision="${COMMIT_HASH}" \
       org.opencontainers.image.created="${BUILD_DATE}"
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["sh", "-c", "p=\"$(printf '%s' \"${BASE_PATH:-/}\" | sed -e 's|//*|/|g' -e 's|^/||' -e 's|/$||')\"; wget -q --spider \"http://127.0.0.1:8080/${p:+${p}/}\""]
 
 CMD ["nginx", "-g", "daemon off;"]

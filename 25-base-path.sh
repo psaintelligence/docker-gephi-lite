@@ -37,6 +37,7 @@ emit_github_proxy() {
     if (\$request_method = OPTIONS) {
       return 204;
     }
+    proxy_ssl_server_name on;
     proxy_pass https://github.com/login;
   }
 EOF
@@ -51,6 +52,19 @@ server {
   server_tokens off;
   absolute_redirect off;
   port_in_redirect off;
+
+  gzip on;
+  gzip_vary on;
+  gzip_min_length 1024;
+  gzip_proxied any;
+  gzip_comp_level 5;
+  gzip_types
+    text/plain
+    text/css
+    text/javascript
+    application/javascript
+    application/json
+    image/svg+xml;
 
   server_name _;
   index index.html;

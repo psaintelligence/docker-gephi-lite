@@ -181,5 +181,59 @@ assert_eq "subpath mode: GET / returns 404" "${sub_root_status}" "404"
 
 docker rm -f "${sub_cid}" >/dev/null 2>&1 || true
 
+# 5. HEALTHCHECK metadata is present
+hc="$(docker inspect --format '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{else}}none{{end}}' "${IMAGE}")"
+if [[ "${hc}" != "none" ]]; then
+  pass "HEALTHCHECK is configured"
+else
+  fail "HEALTHCHECK is configured" "expected Healthcheck to be set"
+fi
+
+# 6. Generated nginx config includes proxy_ssl_server_name and gzip; JS bundle is gzipped
+nested_cid="$(docker run -d -e BASE_PATH=/tools/graph -p 127.0.0.1:0:8080 "${IMAGE}")"
+CIDS+=("${nested_cid}")
+nested_port="$(docker port "${nested_cid}" 8080/tcp | head -n1 | awk -F: '{print $NF}')"
+
+wait_for_http "http://127.0.0.1:${nested_port}/tools/graph/" || true
+gen_conf="$(docker exec "${nested_cid}" cat /etc/nginx/conf.d/default.conf)"
+assert_contains "generated nginx config enables proxy_ssl_server_name" "${gen_conf}" "proxy_ssl_server_name on;"
+assert_contains "generated nginx config enables gzip" "${gen_conf}" "gzip on;"
+
+nested_redir_headers="$(curl -s -D - -o /dev/null --max-time 2 "http://127.0.0.1:${nested_port}/tools/graph" | tr -d '\r')"
+nested_redir_status="$(printf '%s\n' "${nested_redir_headers}" | awk 'NR==1 {print $2}')"
+nested_redir_loc="$(printf '%s\n' "${nested_redir_headers}" | awk 'tolower($1)=="location:" {print $2}')"
+assert_eq "nested path: GET /tools/graph returns 301" "${nested_redir_status}" "301"
+assert_eq "nested path: Location header is /tools/graph/" "${nested_redir_loc}" "/tools/graph/"
+
+nested_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${nested_port}/tools/graph/")"
+nested_body="$(curl -fsS --max-time 2 "http://127.0.0.1:${nested_port}/tools/graph/" 2>/dev/null || true)"
+assert_eq "nested path: GET /tools/graph/ returns 200" "${nested_status}" "200"
+
+nested_js="$(printf '%s' "${nested_body}" | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' | head -n1 || true)"
+if [[ -n "${nested_js}" ]]; then
+  enc_hdr="$(curl -fsSI -H 'Accept-Encoding: gzip' --max-time 2 "http://127.0.0.1:${nested_port}/tools/graph/${nested_js}" | tr -d '\r' | awk 'tolower($1)=="content-encoding:" {print tolower($2)}')"
+  assert_eq "nested path: JS bundle served with gzip encoding" "${enc_hdr}" "gzip"
+else
+  fail "nested path: extract JS bundle path" "no assets/index-*.js found"
+fi
+docker rm -f "${nested_cid}" >/dev/null 2>&1 || true
+
+# 7. Invalid BASE_PATH values are rejected
+for bad_path in "../evil" "foo;bar"; do
+  set +e
+  docker run --rm -e "BASE_PATH=${bad_path}" --entrypoint /docker-entrypoint.d/25-base-path.sh "${IMAGE}" >/dev/null 2>&1
+  bad_rc=$?
+  set -e
+  assert_eq "invalid BASE_PATH '${bad_path}' exits 1" "${bad_rc}" "1"
+done
+
+# 8. Read-only custom /etc/nginx/conf.d/default.conf is preserved untouched
+custom_conf="$(mktemp)"
+printf '# custom-ro-config\nserver { listen 8080; }\n' > "${custom_conf}"
+chmod 644 "${custom_conf}"
+ro_out="$(docker run --rm -e BASE_PATH=/gephi-lite -v "${custom_conf}:/etc/nginx/conf.d/default.conf:ro" --entrypoint sh "${IMAGE}" -c '/docker-entrypoint.d/25-base-path.sh >/dev/null 2>&1 && cat /etc/nginx/conf.d/default.conf')"
+rm -f "${custom_conf}"
+assert_contains "read-only custom nginx config is preserved" "${ro_out}" "# custom-ro-config"
+
 printf '\nContainer tests: %d passed, %d failed\n' "${PASSED}" "${FAILED}"
 [[ "${FAILED}" -eq 0 ]]
