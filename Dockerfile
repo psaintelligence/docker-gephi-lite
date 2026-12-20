@@ -55,7 +55,7 @@ ARG BUILD_DATE="unknown"
 
 LABEL org.opencontainers.image.title="Docker Gephi Lite" \
       org.opencontainers.image.description="Unprivileged nginx container serving Gephi Lite graph visualization at / or any runtime BASE_PATH" \
-      org.opencontainers.image.authors="Nicholas de Jong <ndejong@psaintelligence.ai>" \
+      org.opencontainers.image.authors="Nicholas de Jong <ndejong@psaintelligence.com>" \
       org.opencontainers.image.vendor="PSA Intelligence" \
       org.opencontainers.image.source="https://github.com/psaintelligence/docker-gephi-lite" \
       org.opencontainers.image.url="https://github.com/psaintelligence/docker-gephi-lite" \
