@@ -37,7 +37,7 @@ FROM docker.io/nginx/nginx-unprivileged:1.31-alpine@sha256:49e1d0154e09907c0042c
 
 ENV BASE_PATH="/"
 
-USER root
+USER 0
 
 WORKDIR /usr/share/nginx/html
 RUN apk upgrade --no-cache && \
