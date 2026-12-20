@@ -17,7 +17,7 @@ jobs:
       contents: read
     with:
       dockerhub_repository: psaintelligence/gephi-lite
-      short_description: "Unprivileged nginx container serving Gephi Lite graph visualization at /"
+      short_description: "Unprivileged nginx container serving Gephi Lite graph visualization at / or any runtime BASE_PATH"
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

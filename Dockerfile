@@ -26,20 +26,24 @@ FROM docker.io/library/node:24-alpine@sha256:deb5d6677935319519001805859a80efb24
 WORKDIR /gephi-lite
 COPY --from=clone /clone/ /gephi-lite/
 RUN npm install && \
-    BASE_URL="./" npm run build
+    BASE_URL="./" VITE_GITHUB_PROXY="./_github" npm run build && \
+    sed -i 's|"/web-app-manifest-|"./web-app-manifest-|g' /gephi-lite/packages/gephi-lite/build/site.webmanifest
 
 # https://hub.docker.com/r/nginx/nginx-unprivileged/tags
 # nginx-unprivileged runs the master process as non-root (uid 101) and listens on 8080.
 FROM docker.io/nginx/nginx-unprivileged:1.31-alpine@sha256:49e1d0154e09907c0042c8ac6c48b760c3f1a36d0859bbe29be7738134d794b8 AS production
 
+ENV BASE_PATH="/"
+
 USER root
 
 WORKDIR /usr/share/nginx/html
 RUN apk upgrade --no-cache && \
-    rm -rf /usr/share/nginx/html/*
+    rm -rf /usr/share/nginx/html/* && \
+    rm -f /etc/nginx/conf.d/default.conf
 
 COPY --from=build /gephi-lite/packages/gephi-lite/build/ ./
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0755 25-base-path.sh /docker-entrypoint.d/25-base-path.sh
 
 USER 101
 EXPOSE 8080
@@ -50,7 +54,7 @@ ARG COMMIT_HASH="unknown"
 ARG BUILD_DATE="unknown"
 
 LABEL org.opencontainers.image.title="Docker Gephi Lite" \
-      org.opencontainers.image.description="Unprivileged nginx container serving Gephi Lite graph visualization at /" \
+      org.opencontainers.image.description="Unprivileged nginx container serving Gephi Lite graph visualization at / or any runtime BASE_PATH" \
       org.opencontainers.image.authors="Nicholas de Jong <ndejong@psaintelligence.ai>" \
       org.opencontainers.image.vendor="PSA Intelligence" \
       org.opencontainers.image.source="https://github.com/psaintelligence/docker-gephi-lite" \

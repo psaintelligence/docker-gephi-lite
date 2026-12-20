@@ -33,12 +33,13 @@ done
 
 PASSED=0
 FAILED=0
-CID=""
+CIDS=()
 
 cleanup() {
-  if [[ -n "${CID}" ]]; then
-    docker rm -f "${CID}" >/dev/null 2>&1 || true
-  fi
+  local cid
+  for cid in "${CIDS[@]}"; do
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+  done
 }
 trap cleanup EXIT
 
@@ -73,6 +74,18 @@ assert_contains() {
   fi
 }
 
+wait_for_http() {
+  local url="$1"
+  local _
+  for _ in $(seq 1 20); do
+    if curl -s -o /dev/null --max-time 2 "${url}" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
 if [[ "${BUILD}" == "true" ]]; then
   printf 'Building test image %s...\n' "${IMAGE}"
   commit_hash="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
@@ -105,22 +118,68 @@ assert_eq "OCI label source" \
 uid="$(docker run --rm --entrypoint id "${IMAGE}" -u)"
 assert_eq "container runs as non-root uid 101" "${uid}" "101"
 
-# 3. HTTP 200 on port 8080 (/)
-CID="$(docker run -d -p 127.0.0.1:0:8080 "${IMAGE}")"
-host_port="$(docker port "${CID}" 8080/tcp | head -n1 | awk -F: '{print $NF}')"
+# 3. Root mode (default BASE_PATH=/)
+root_cid="$(docker run -d -p 127.0.0.1:0:8080 "${IMAGE}")"
+CIDS+=("${root_cid}")
+root_port="$(docker port "${root_cid}" 8080/tcp | head -n1 | awk -F: '{print $NF}')"
 
-status=""
-body=""
-for _ in $(seq 1 20); do
-  if body="$(curl -fsS --max-time 2 "http://127.0.0.1:${host_port}/" 2>/dev/null)"; then
-    status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${host_port}/")"
-    break
-  fi
-  sleep 0.25
-done
+wait_for_http "http://127.0.0.1:${root_port}/" || true
+root_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${root_port}/")"
+root_body="$(curl -fsS --max-time 2 "http://127.0.0.1:${root_port}/" 2>/dev/null || true)"
+assert_eq "root mode: GET / returns 200" "${root_status}" "200"
+assert_contains "root mode: GET / serves HTML" "${root_body,,}" "<html"
+assert_contains "root mode: index.html uses relative ./assets/index- path" "${root_body}" "./assets/index-"
 
-assert_eq "HTTP GET / returns 200" "${status}" "200"
-assert_contains "HTTP response serves HTML" "${body,,}" "<html"
+root_js="$(printf '%s' "${root_body}" | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' | head -n1 || true)"
+if [[ -n "${root_js}" ]]; then
+  js_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${root_port}/${root_js}")"
+  assert_eq "root mode: GET /${root_js} returns 200" "${js_status}" "200"
+else
+  fail "root mode: extract JS bundle path from index.html" "no assets/index-*.js found"
+fi
+
+root_manifest_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${root_port}/site.webmanifest")"
+root_manifest="$(curl -fsS --max-time 2 "http://127.0.0.1:${root_port}/site.webmanifest" 2>/dev/null || true)"
+assert_eq "root mode: GET /site.webmanifest returns 200" "${root_manifest_status}" "200"
+assert_contains "root mode: site.webmanifest uses relative icon path" "${root_manifest}" "./web-app-manifest-192x192.png"
+
+docker rm -f "${root_cid}" >/dev/null 2>&1 || true
+
+# 4. Subpath mode (BASE_PATH=/gephi-lite)
+sub_cid="$(docker run -d -e BASE_PATH=/gephi-lite -p 127.0.0.1:0:8080 "${IMAGE}")"
+CIDS+=("${sub_cid}")
+sub_port="$(docker port "${sub_cid}" 8080/tcp | head -n1 | awk -F: '{print $NF}')"
+
+wait_for_http "http://127.0.0.1:${sub_port}/gephi-lite/" || true
+
+redir_headers="$(curl -s -D - -o /dev/null --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite" | tr -d '\r')"
+redir_status="$(printf '%s\n' "${redir_headers}" | awk 'NR==1 {print $2}')"
+redir_loc="$(printf '%s\n' "${redir_headers}" | awk 'tolower($1)=="location:" {print $2}')"
+assert_eq "subpath mode: GET /gephi-lite returns 301" "${redir_status}" "301"
+assert_eq "subpath mode: Location header is relative /gephi-lite/" "${redir_loc}" "/gephi-lite/"
+
+sub_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite/")"
+sub_body="$(curl -fsS --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite/" 2>/dev/null || true)"
+assert_eq "subpath mode: GET /gephi-lite/ returns 200" "${sub_status}" "200"
+assert_contains "subpath mode: GET /gephi-lite/ serves HTML" "${sub_body,,}" "<html"
+
+sub_js="$(printf '%s' "${sub_body}" | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' | head -n1 || true)"
+if [[ -n "${sub_js}" ]]; then
+  sub_js_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite/${sub_js}")"
+  assert_eq "subpath mode: GET /gephi-lite/${sub_js} returns 200" "${sub_js_status}" "200"
+else
+  fail "subpath mode: extract JS bundle path from index.html" "no assets/index-*.js found"
+fi
+
+sub_manifest_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite/site.webmanifest")"
+sub_manifest="$(curl -fsS --max-time 2 "http://127.0.0.1:${sub_port}/gephi-lite/site.webmanifest" 2>/dev/null || true)"
+assert_eq "subpath mode: GET /gephi-lite/site.webmanifest returns 200" "${sub_manifest_status}" "200"
+assert_contains "subpath mode: site.webmanifest uses relative icon path" "${sub_manifest}" "./web-app-manifest-192x192.png"
+
+sub_root_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${sub_port}/")"
+assert_eq "subpath mode: GET / returns 404" "${sub_root_status}" "404"
+
+docker rm -f "${sub_cid}" >/dev/null 2>&1 || true
 
 printf '\nContainer tests: %d passed, %d failed\n' "${PASSED}" "${FAILED}"
 [[ "${FAILED}" -eq 0 ]]
